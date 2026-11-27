@@ -24,6 +24,14 @@ if (-not (Test-Path $AdminDir)) { throw "Folder admin tidak ditemukan: $AdminDir
 if (Test-Path $Out) {
   if (-not $Clean) { throw "Folder tujuan sudah ada: $Out. Pakai -Clean untuk menimpanya (hanya folder ini yang dihapus)." }
   if ((Split-Path $Out -Leaf) -notmatch 'paket') { throw "Nama folder tujuan harus memuat 'paket' sebagai pengaman penghapusan: $Out" }
+}
+# Tautan proyek Vercel (.vercel\project.json, bukan rahasia) dipertahankan agar deploy berikutnya tidak perlu menautkan ulang.
+$links = @{}
+if (Test-Path $Out) {
+  foreach ($d in 'backend', 'frontend', 'admin') {
+    $pj = Join-Path $Out "$d\.vercel\project.json"
+    if (Test-Path $pj) { $links[$d] = [System.IO.File]::ReadAllText($pj) }
+  }
   Remove-Item -LiteralPath $Out -Recurse -Force
 }
 New-Item -ItemType Directory -Path $Out | Out-Null
@@ -41,9 +49,15 @@ Copy-Items (Join-Path $Repo 'Frontend') (Join-Path $Out 'frontend') @('src', 'pu
 Copy-Items $AdminDir                    (Join-Path $Out 'admin')    @('src', 'public', 'index.html', 'package.json', 'package-lock.json', 'tsconfig.json', 'vite.config.ts')
 
 # Dockerfile untuk konteks folder backend saja (awalan "Backend/" dihapus).
-$df = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Backend.Dockerfile') -Raw) -replace 'COPY Backend/', 'COPY '
-Set-Content -LiteralPath (Join-Path $Out 'backend\Dockerfile') -Value $df -Encoding UTF8 -NoNewline
-Set-Content -LiteralPath (Join-Path $Out 'backend\.dockerignore') -Value "node_modules`ndist`n.env`n.env.*`ncoverage`n" -Encoding UTF8
+$df = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'Backend.Dockerfile') -Raw) -replace 'Backend/', ''
+[System.IO.File]::WriteAllText((Join-Path $Out 'backend\Dockerfile'), $df)
+[System.IO.File]::WriteAllText((Join-Path $Out 'backend\.dockerignore'), "node_modules`ndist`n.env`n.env.*`ncoverage`n")
+
+foreach ($d in $links.Keys) {
+  $vd = Join-Path $Out "$d\.vercel"
+  New-Item -ItemType Directory -Path $vd -Force | Out-Null
+  [System.IO.File]::WriteAllText((Join-Path $vd 'project.json'), $links[$d])
+}
 
 # Pengaman: tidak boleh ada berkas rahasia di paket.
 $bad = Get-ChildItem -LiteralPath $Out -Recurse -Force -File | Where-Object { $_.Name -match '^\.env(\..+)?$' -and $_.Name -ne '.env.example' }
