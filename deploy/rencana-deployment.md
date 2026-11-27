@@ -13,7 +13,7 @@ Revisi 28 November 2026 (revisi sebelumnya 23 November, draf awal 8 November). D
 | API | https://ntd-api-production.up.railway.app | Railway, proyek `ntd`, layanan `ntd-api`, Singapura |
 | Basis data | (rahasia, di pengelola kata sandi) | Neon, Singapura |
 
-Sisa langkah 6.8: login admin, hapus `ADMIN_BOOTSTRAP_*`, matikan sakelar mode LLM, interval pembaca 240 menit, smoke test dengan login admin (`-Seed`), UptimeRobot, cadangan berkala.
+Admin sudah login dan `ADMIN_BOOTSTRAP_*` sudah dihapus. Sisa langkah 6.8: matikan sakelar mode LLM, interval pembaca 240 menit, smoke test dengan login admin (`-Seed`), UptimeRobot, cadangan berkala.
 
 Deploy ulang setelah kode berubah: `siapkan-paket.ps1 -Clean`, lalu `railway link` ke proyek `ntd` bila diminta dan `railway up --service ntd-api` (folder `paket-deployackend`), atau `vercel --prod` (folder `frontend` / `admin`). Dari PC camat, CLI Railway kadang gagal `connection reset` (jalur IPv6); ulangi perintahnya. **Jangan** jalankan `salin-konten` dengan `-Replace` tanpa dump produksi: sejak sekarang konten diedit di admin produksi.
 
