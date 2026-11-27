@@ -1,6 +1,21 @@
 # Rencana Deployment NTD (web, backend, admin)
 
-Revisi 28 November 2026 (revisi sebelumnya 23 November, draf awal 8 November). Dasarnya kode cabang lokal `MajorFixBeta` (komit `3d2a78e`). **Tidak ada yang di-push ke GitHub dan tidak ada deploy sungguhan yang dilakukan**; semua pengujian di bawah berjalan di PC camat. Batas paket Neon dicek di neon.com/pricing pada 28 November (Free: 1 GB per proyek, 100 CU-jam, 5 GB transfer, tidur setelah 5 menit); harga Railway dari hasil pencarian halaman resmi (Hobby US$5/bulan termasuk pemakaian US$5; uji coba US$5 selama 30 hari). Cek ulang saat mendaftar.
+Revisi 28 November 2026 (revisi sebelumnya 23 November, draf awal 8 November). Dasarnya kode cabang lokal `MajorFixBeta` (komit `3d2a78e`). **Tidak ada yang di-push ke GitHub.** Pengujian di bawah berjalan di PC camat sebelum deploy. Batas paket Neon dicek di neon.com/pricing pada 28 November (Free: 1 GB per proyek, 100 CU-jam, 5 GB transfer, tidur setelah 5 menit); harga Railway dari hasil pencarian halaman resmi (Hobby US$5/bulan termasuk pemakaian US$5; uji coba US$5 selama 30 hari). Cek ulang saat mendaftar.
+
+## Status deploy (28 November 2026)
+
+**Produksi aktif.** Langkah 6.1 sampai 6.7, CORS, dan salin konten (1.343 item, versi 72) sudah dijalankan; smoke test publik lulus 0 gagal 0 peringatan.
+
+| Bagian | Alamat | Tempat |
+|---|---|---|
+| Web | https://ntd-web.vercel.app | Vercel, proyek `ntd-web` |
+| Admin | https://ntd-admin-five.vercel.app | Vercel, proyek `ntd-admin` |
+| API | https://ntd-api-production.up.railway.app | Railway, proyek `ntd`, layanan `ntd-api`, Singapura |
+| Basis data | (rahasia, di pengelola kata sandi) | Neon, Singapura |
+
+Sisa langkah 6.8: login admin, hapus `ADMIN_BOOTSTRAP_*`, matikan sakelar mode LLM, interval pembaca 240 menit, smoke test dengan login admin (`-Seed`), UptimeRobot, cadangan berkala.
+
+Deploy ulang setelah kode berubah: `siapkan-paket.ps1 -Clean`, lalu `railway link` ke proyek `ntd` bila diminta dan `railway up --service ntd-api` (folder `paket-deployackend`), atau `vercel --prod` (folder `frontend` / `admin`). Dari PC camat, CLI Railway kadang gagal `connection reset` (jalur IPv6); ulangi perintahnya. **Jangan** jalankan `salin-konten` dengan `-Replace` tanpa dump produksi: sejak sekarang konten diedit di admin produksi.
 
 ## 1. Yang berubah sejak draf 8 November
 
