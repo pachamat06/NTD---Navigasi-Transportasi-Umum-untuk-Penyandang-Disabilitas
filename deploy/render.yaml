@@ -1,0 +1,50 @@
+# Blueprint Render untuk NTD Backend. OPSIONAL dan HANYA untuk jalur yang memakai repositori Git (Render membaca kode dari
+# GitHub/GitLab/Bitbucket). Karena kode NTD tidak boleh di-push ke GitHub, jalur utama rencana ini TIDAK memakai berkas ini:
+# lihat rencana-deployment.md (Neon + Railway/Fly lewat CLI, atau Render dari image Docker). Berkas ini disimpan bila nanti
+# tim memutuskan memakai repositori.
+#
+# Semua nilai rahasia memakai `sync: false`: Render menanyakannya saat blueprint dibuat dan tidak menyimpannya di Git.
+# Jangan pernah menaruh nilai asli di berkas ini. Kunci LLM dan token X diisi dari halaman admin, bukan di sini.
+
+services:
+  - type: web
+    name: ntd-api
+    runtime: node
+    region: singapore # terdekat dengan Jakarta
+    plan: starter # free tertidur 15 menit tanpa lalu lintas; penjadwal pembaca X (dalam proses) juga mati saat tidur
+    rootDir: Backend
+    branch: MajorFixBeta # ganti ke main setelah tim menggabungkan
+    # NODE_ENV=production membuat npm melewati devDependencies; build butuh typescript, jadi --include=dev.
+    buildCommand: npm ci --include=dev && npm run build
+    startCommand: node dist/index.js
+    healthCheckPath: /health
+    autoDeploy: false # deploy manual agar kode yang naik selalu disengaja
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: NODE_ENV
+        value: production
+      - key: COMMUTE_SOURCE
+        value: http
+      - key: COMMUTE_API_BASE_URL
+        value: https://api.commute.shiorilabs.id
+      - key: LLM_PROVIDER
+        value: none # mode LLM dinyalakan belakangan dari halaman admin (kunci terenkripsi), tanpa deploy ulang
+      - key: AI_VISION_PROVIDER
+        value: none
+      - key: SERVICE_INFO_SOURCE
+        value: none
+      - key: RATE_LIMIT_MAX
+        value: "300" # sementara selama UAT; lihat Risiko 5 di rencana-deployment.md
+      - key: ADMIN_TOKEN_SECRET
+        generateValue: true # nilai acak; JANGAN diganti kemudian (kunci tersimpan di basis data ikut tak terbaca)
+      - key: DATABASE_URL
+        sync: false # string koneksi LANGSUNG (bukan pooler), berakhiran ?sslmode=require
+      - key: CORS_ORIGINS
+        sync: false # contoh: https://ntd-web.vercel.app (persis, tanpa garis miring akhir)
+      - key: ADMIN_ORIGINS
+        sync: false # contoh: https://ntd-admin.vercel.app
+      - key: ADMIN_BOOTSTRAP_EMAIL
+        sync: false # hanya untuk admin pertama; hapus setelah login pertama
+      - key: ADMIN_BOOTSTRAP_PASSWORD
+        sync: false # hanya untuk admin pertama; hapus setelah login pertama

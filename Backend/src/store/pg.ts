@@ -371,6 +371,9 @@ export function createPgStore(pool: Pool): Store {
 export async function connectPgStore(databaseUrl: string, log?: (m: string) => void): Promise<Store> {
   // Mode TLS diatur lewat parameter sslmode pada DATABASE_URL (dibaca langsung oleh driver pg).
   const pool = new Pool({ connectionString: databaseUrl, max: 10 });
+  // Basis data terkelola dapat memutus koneksi yang menganggur (restart, tidur otomatis). Tanpa pendengar ini pg melempar
+  // galat yang mematikan proses; pool membuang koneksi itu sendiri dan membuka yang baru pada kueri berikutnya.
+  pool.on("error", (e) => console.warn(`koneksi basis data menganggur terputus: ${e.message}`));
   await migrate(pool, log);
   return createPgStore(pool);
 }
