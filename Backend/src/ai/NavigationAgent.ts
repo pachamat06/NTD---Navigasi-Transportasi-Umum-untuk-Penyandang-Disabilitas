@@ -10,6 +10,7 @@ import { AMENITY_LABEL, journeyAssessment, layoutAccess, needMet, viaText } from
 import type {
   Alternative,
   AmenityDetailStatus,
+  HubGate,
   JourneyPlan,
   Line,
   Mode,
@@ -18,6 +19,7 @@ import type {
   PipelineInfo,
   Platform,
   Route,
+  RouteLeg,
   RouteOption,
   RouteOptionKind,
   RouteOptionSummary,
@@ -37,7 +39,7 @@ import type { LlmSource } from "./llm/LlmService";
 import { resolvePipeline, type PipelineChoice } from "./pipeline";
 import type { ToolRegistry } from "./ToolRegistry";
 import { inactiveMessage } from "../domain/stationStatus";
-import { accessText, linkNeedStatus } from "../domain/stationLinks";
+import { accessText, gateMeans, gateNeedStatus, gateStairOnly, linkNeedStatus } from "../domain/stationLinks";
 
 export const MODE_LABEL: Record<Mode, string> = { RAIL: "kereta (KRL)", SUBWAY: "MRT", TRAM: "LRT", BUS: "bus TransJakarta", MONORAIL: "kereta layang bandara" };
 
@@ -279,6 +281,8 @@ export class NavigationAgent {
         r = withTransferAccess(r, needs, details);
         altRoutes = altRoutes.map((a) => (a.route ? { ...a, route: withTransferAccess(a.route, needs, details) } : a));
         w.push(...accessWarnings(r, byId));
+      } else {
+        w.push(...stairOnlyTransferWarnings(r, byId));
       }
       if (usesModes(r, avoidModes)) w.unshift(`Rute tanpa ${avoidModes.map((m) => MODE_LABEL[m]).join(", ")} tidak ditemukan; ditampilkan rute yang tetap memakainya.`);
       if (!r.timeComplete) w.push("Sebagian ruas tidak memiliki data waktu tempuh, sehingga total waktu belum lengkap.");
@@ -612,6 +616,19 @@ export function withTransferAccess(route: Route, needs: TransferNeed[], details:
         const r = linkNeedStatus(leg.link.access, need);
         access.push({ stationId: leg.stops[0], need, status: r.status, ...(r.substitute ? { substitute: r.substitute } : {}), link: { toId: leg.stops[leg.stops.length - 1], means: leg.link.access } });
       }
+    // Gate/pintu hub yang dilewati saat berjalan antarstasiun hub: gate yang hanya bertangga (atau tanpa fasilitas yang
+    // dibutuhkan) mengalahkan status fasilitas stasiun, karena lift di dalam stasiun tidak membantu di jalan antar-stasiun.
+    // Status gate yang lebih baik tidak menutupi status stasiun yang lebih buruk.
+    if (!leg.link && leg.stops[0] !== leg.stops[leg.stops.length - 1])
+      for (const g of [leg.fromGate, leg.toGate]) {
+        if (!g) continue;
+        for (const need of needs) {
+          const r = gateNeedStatus(g, need);
+          if (r.status !== "absent") continue;
+          for (let k = access.length - 1; k >= 0; k--) if (access[k].stationId === g.stationId && access[k].need === need && !access[k].gate) access.splice(k, 1);
+          access.push({ stationId: g.stationId, need, status: r.status, gate: { name: g.name, means: gateMeans(g) } });
+        }
+      }
     // Pindah di stasiun yang sama tanpa info peron menghasilkan entri kembar.
     const seen = new Set<string>();
     return { ...leg, access: access.filter((a) => !seen.has(JSON.stringify(a)) && !!seen.add(JSON.stringify(a))) };
@@ -661,6 +678,29 @@ export function crossingWarnings(assessments: StationAssessment[], byId: Map<str
     else if (j.via === "crosswalk") out.push(`Menuju ${name} harus menyeberang jalan lewat crosswalk.`);
     else if (!j.level && j.pathLift === "out_of_service") out.push(`${name} hanya dapat dicapai ${viaText(j)}, dan lift di jalur itu dilaporkan sedang tidak berfungsi.`);
     else if (!j.level && j.lift !== "available") out.push(`${name} hanya dapat dicapai ${viaText(j)}, dan lift ${j.lift === "unknown" ? "belum ada datanya" : "tidak tercatat"}.`);
+  }
+  return out;
+}
+
+/** Ruas pindah antarstasiun hub yang melewati gate/pintu yang pasti hanya bertangga (tanpa lift, ramp, atau jalan datar). */
+export function stairOnlyGates(leg: RouteLeg): HubGate[] {
+  if (leg.type !== "TRANSFER" || leg.link || leg.stops[0] === leg.stops[leg.stops.length - 1]) return [];
+  return [leg.fromGate, leg.toGate].filter((g): g is HubGate => !!g && gateStairOnly(g));
+}
+
+/**
+ * Peringatan untuk pindah antarstasiun hub yang hanya bertangga, bagi pengguna yang tidak memilih kebutuhan fasilitas (bila
+ * memilih lift/eskalator/ramp, `accessWarnings` yang memperingatkan). Pengguna kursi roda atau yang sulit naik tangga perlu tahu.
+ */
+export function stairOnlyTransferWarnings(route: Route, byId: Map<string, Station>): string[] {
+  const out: string[] = [];
+  for (const leg of route.legs) {
+    const gates = stairOnlyGates(leg);
+    if (!gates.length) continue;
+    const nameOf = (id: string) => byId.get(id)?.name ?? route.stopNames?.[id] ?? id;
+    out.push(
+      `Pindah dari ${nameOf(leg.stops[0])} ke ${nameOf(leg.stops[leg.stops.length - 1])} melewati ${gates.map((g) => `${g.name} (${nameOf(g.stationId)})`).join(" dan ")} yang hanya berupa tangga, tanpa lift atau ramp. Pengguna kursi roda atau yang sulit naik tangga sebaiknya minta bantuan petugas atau pilih rute lain.`,
+    );
   }
   return out;
 }
@@ -725,7 +765,9 @@ export function summarize(r: Route, assessments: StationAssessment[], avoidModes
   const walks = r.legs.filter((l) => l.type === "TRANSFER" && l.stops[0] !== l.stops[l.stops.length - 1]).length;
   const obstacles =
     assessments.filter((a) => a.journey && (a.journey.via === "sebidang" || a.journey.via === "crosswalk" || (!a.journey.level && a.journey.lift !== "available" && a.journey.pathLift !== "available"))).length +
-    rides.filter((l) => l.boardAt?.gap?.level === "tangga").length;
+    rides.filter((l) => l.boardAt?.gap?.level === "tangga").length +
+    // Pindah antarstasiun hub lewat gate yang hanya bertangga (bila kebutuhan pengguna sudah gagal di sini, sudah dihitung di unmetPoints).
+    r.legs.filter((l) => stairOnlyGates(l).length > 0 && !(l.access ?? []).some((a) => a.gate && a.status === "absent")).length;
   const usesAvoided = usesModes(r, avoidModes);
   const rankScore = Math.round(0.5 * weakest + 0.5 * avg - unmetPoints - 4 * obstacles - 3 * r.transfers - 2 * walks - (usesAvoided ? 40 : 0) - advisory.penalty);
   const accessScore = Math.max(0, Math.min(100, rankScore));
@@ -819,6 +861,11 @@ export function accessWarnings(route: Route, byId: Map<string, Station>): string
         const to = byId.get(a.link.toId)?.name ?? route.stopNames?.[a.link.toId] ?? a.link.toId;
         if (a.status === "absent") out.add(`Jalan kaki dari ${st} ke ${to} hanya tersedia lewat ${accessText(a.link.means)}; ${label.toLowerCase()} tidak tercatat di jalan itu, padahal Anda membutuhkannya untuk pindah. Pertimbangkan alternatif atau minta bantuan petugas.`);
         else if (a.status === "unknown") out.add(`Akses jalan kaki dari ${st} ke ${to} (tangga, eskalator, lift, ramp, atau datar) belum tercatat; belum bisa dipastikan ${label.toLowerCase()} tersedia untuk pindah di sini.`);
+        continue;
+      }
+      if (a.gate) {
+        // Gate/pintu hub yang dilewati saat pindah antarstasiun hanya bertangga.
+        if (a.status === "absent") out.add(`${a.gate.name} di ${st} hanya dapat dilalui lewat ${accessText(a.gate.means)}; ${label.toLowerCase()} tidak tercatat di jalur pindah itu, padahal Anda membutuhkannya. Pertimbangkan alternatif atau minta bantuan petugas.`);
         continue;
       }
       // Tidak dibutuhkan: peron dicapai tanpa anak tangga; penyeberangannya sudah dijelaskan crossingWarnings.

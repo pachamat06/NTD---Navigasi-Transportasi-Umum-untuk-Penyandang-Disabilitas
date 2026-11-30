@@ -429,6 +429,8 @@ export interface TransferAccess {
   platform?: string;
   /** Pemeriksaan untuk jalan kaki antara dua stasiun lewat tautan transfer (`stationId` = asal jalan itu). */
   link?: { toId: string; means: SegmentMeans[] };
+  /** Pemeriksaan untuk gate/pintu hub yang dilewati saat berjalan antarstasiun hub (`stationId` = stasiun pemilik gate). */
+  gate?: { name: string; means: SegmentMeans[] };
   /** Kebutuhan eskalator dianggap terpenuhi oleh lift. */
   substitute?: "lift";
   /** Lift/eskalator tidak dibutuhkan karena peron dicapai dari gate tanpa anak tangga. */

@@ -223,6 +223,12 @@ export interface TransferAccess {
    */
   link?: { toId: string; means: SegmentMeans[] };
   /**
+   * Pemeriksaan ini untuk gate/pintu hub yang dilewati saat berjalan antarstasiun hub (mis. gate yang hanya bertangga):
+   * `stationId` = stasiun pemilik gate, `means` = akses yang tercatat pada gate itu. Menggantikan status fasilitas stasiun
+   * di ujung tersebut bila lebih buruk.
+   */
+  gate?: { name: string; means: SegmentMeans[] };
+  /**
    * Lift/eskalator tidak dibutuhkan karena peron ini dicapai dari gate tanpa anak tangga (jalur yang dipakai di sini).
    * `status` tetap diisi apa adanya.
    */
