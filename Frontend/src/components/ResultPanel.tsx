@@ -137,6 +137,20 @@ export function ResultPanel({
     }
     let best = -1;
     let len = 0;
+    // Peringatan tentang gate/pintu hub (mis. "JPO Terminal Manggarai ... hanya tangga") menempel pada langkah pindah yang melewatinya,
+    // bukan pada langkah stasiun yang namanya kebetulan sama.
+    route.legs.forEach((l, i) => {
+      if (l.type !== "TRANSFER") return;
+      for (const g of [l.fromGate, l.toGate]) {
+        if (!g || g.name.length <= len || !w.includes(g.name)) continue;
+        best = i;
+        len = g.name.length;
+      }
+    });
+    if (best >= 0) {
+      perStep[best].push(w);
+      continue;
+    }
     stepStops.forEach((id, i) => {
       const n = name(id);
       if (n.length > len && w.includes(n)) {
@@ -505,10 +519,10 @@ function TransferBody({ leg, name }: { leg: RouteLeg; name: (id: string) => stri
           {access.length > 0 && (
             <ul className="mt-1" aria-label="Fasilitas untuk pindah">
               {access.map((a) => (
-                <li key={`${a.stationId}-${a.need}-${a.platform ?? ""}-${a.link?.toId ?? ""}`} className={a.status === "available" || a.notNeeded ? "" : "text-[var(--warn)]"}>
+                <li key={`${a.stationId}-${a.need}-${a.platform ?? ""}-${a.link?.toId ?? ""}-${a.gate?.name ?? ""}`} className={a.status === "available" || a.notNeeded ? "" : "text-[var(--warn)]"}>
                   <span aria-hidden>{a.status === "available" || a.notNeeded ? "✔" : "⚠"}</span> {AMENITY_LABEL[a.need]}{" "}
-                  {a.link ? `di jalan ${name(a.stationId)} ke ${name(a.link.toId)}` : `di ${name(a.stationId)}`}
-                  {a.platform ? ` (peron ${a.platform})` : ""}: {a.notNeeded ? `tidak dibutuhkan, peron dicapai ${accessText(a.notNeeded)}` : a.substitute === "lift" ? "tersedia lewat lift" : ACCESS_TEXT[a.status]}
+                  {a.gate ? `di ${a.gate.name} (${name(a.stationId)})` : a.link ? `di jalan ${name(a.stationId)} ke ${name(a.link.toId)}` : `di ${name(a.stationId)}`}
+                  {a.platform ? ` (peron ${a.platform})` : ""}: {a.notNeeded ? `tidak dibutuhkan, peron dicapai ${accessText(a.notNeeded)}` : a.gate && a.status === "absent" ? `tidak ada, hanya ${a.gate.means.join(", ")}` : a.substitute === "lift" ? "tersedia lewat lift" : ACCESS_TEXT[a.status]}
                 </li>
               ))}
             </ul>

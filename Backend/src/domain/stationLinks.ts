@@ -11,7 +11,7 @@
 import type { RequestContext } from "../context";
 import type { StationLinkContent } from "./content";
 import { bestGate, hubOfStation, straightDistanceM } from "./hubs";
-import type { AmenityDetailStatus, Hub, HubGate, LegLink, SegmentMeans, Station, StationLink, TransferNeed } from "./models";
+import { SEGMENT_MEANS, type AmenityDetailStatus, type Hub, type HubGate, type LegLink, type SegmentMeans, type Station, type StationLink, type TransferNeed } from "./models";
 
 /** Sumber isian tautan admin (published, atau draft untuk pratinjau admin). */
 export type LinkProvider = (ctx: RequestContext) => Promise<StationLinkContent[]>;
@@ -133,6 +133,27 @@ export function linkNeedStatus(access: readonly SegmentMeans[], need: TransferNe
 /** true bila akses tautan PASTI tidak memenuhi salah satu kebutuhan (tercatat tanpa fasilitas itu); belum diisi = tidak. */
 export function linkFailsNeeds(link: Pick<StationLink, "access">, needs: readonly TransferNeed[]): boolean {
   return needs.some((n) => linkNeedStatus(link.access, n).status === "absent");
+}
+
+/**
+ * Akses yang tercatat pada sebuah gate/pintu hub atau tautan: fasilitas jalan (lift, eskalator, ramp, datar, tangga), ditambah
+ * "datar" bila gate ditandai `accessible` tanpa fasilitas bebas-tangga. Kosong = gate belum diisi (belum diketahui).
+ */
+export function gateMeans(g: Pick<HubGate, "facilities" | "accessible">): SegmentMeans[] {
+  const means = g.facilities.filter((f): f is SegmentMeans => (SEGMENT_MEANS as readonly string[]).includes(f));
+  if (g.accessible && !means.some((m) => m === "lift" || m === "ramp" || m === "datar")) means.push("datar");
+  return means;
+}
+
+/** Status kebutuhan pengguna pada gate/pintu: aturan yang sama dengan tautan transfer (hanya tangga = `absent`). */
+export function gateNeedStatus(g: Pick<HubGate, "facilities" | "accessible">, need: TransferNeed): { status: AmenityDetailStatus; substitute?: "lift" } {
+  return linkNeedStatus(gateMeans(g), need);
+}
+
+/** true bila gate PASTI hanya bisa dilalui lewat tangga (tercatat, tanpa lift/ramp/datar dan tidak ditandai aksesibel). */
+export function gateStairOnly(g: Pick<HubGate, "facilities" | "accessible">): boolean {
+  const m = gateMeans(g);
+  return m.length > 0 && !m.some((x) => x === "lift" || x === "ramp" || x === "datar");
 }
 
 /** Teks akses untuk pengguna, mis. "tangga, lift". */

@@ -6,12 +6,15 @@ import type { TjGtfs, TjGtfsPattern } from "../data/gtfs/TjGtfs";
 import type { RequestContext } from "../context";
 import type { RoutePattern } from "./content";
 import type { Line } from "./models";
+import { withoutSkipped } from "./oneWayStops";
 
 /** Urutan stasiun satu lini per ruas. `directed` = tiap urutan hanya berlaku searah (arah 0 dan arah 1 dari admin). */
 export interface LineSequences {
   lineId: string;
   sequences: string[][];
   directed?: boolean;
+  /** Arah tiap urutan ("f" maju, "r" mundur, "" tidak dibedakan); berganti arah di tengah jalan butuh pindah kereta. Lihat oneWayStops.ts. */
+  dirs?: string[];
 }
 
 /** Sumber pengaturan rute (published, atau draft untuk pratinjau admin). */
@@ -250,7 +253,8 @@ export function attachBranches(patterns: DefaultPattern[], branches: string[][])
 export function defaultsFromSequences(seq: LineSequences | undefined): { patterns: DefaultPattern[]; branches: string[][] } {
   if (!seq?.sequences.length) return { patterns: [], branches: [] };
   const { trunk, branches } = chainBranches(seq.sequences[0], seq.sequences.slice(1));
-  const stops = (ids: string[]) => ids.map((stationId) => ({ stationId, minutes: null }));
+  // Stasiun yang hanya dilayani satu arah (mis. Pasar Senen dan JIS) tidak menjadi pemberhentian di arah sebaliknya.
+  const stops = (ids: string[]) => withoutSkipped(ids).map((stationId) => ({ stationId, minutes: null }));
   return {
     patterns: [
       { direction: 0, stops: stops(trunk) },

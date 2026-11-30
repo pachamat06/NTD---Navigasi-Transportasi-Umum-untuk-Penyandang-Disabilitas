@@ -11,6 +11,7 @@ import type { Frequency, Hub, Line, Mode, RideOption, Route, RouteLeg, Station, 
 import { applyHubs, gateToward, straightDistanceM, walkBetween, type HubProvider } from "./hubs";
 import { applyLinks, legLink, linkBetween, linkFailsNeeds, linkGateAt, type LinkProvider } from "./stationLinks";
 import { isLocal } from "./datasetOverlay";
+import { applyOneWayStops, checkRideStops, ONE_WAY_STOPS } from "./oneWayStops";
 import { applyPatternsToSequences, patternMinutes, patternStops, type LineSequences, type PatternProvider } from "./routePatterns";
 import { jakartaDayHour } from "../data/commute/HttpCommuteSource";
 import { headwayAround, isoAt, jakartaMinutes, matchTrips, medianMinutes, nextTrip, serviceHours, terminusTrips, typicalMinutes, type TripMatch } from "./railTimetable";
@@ -64,6 +65,14 @@ export class RoutePlannerService {
     return applyHubs(base, overrides, new Set(stations.map((s) => s.id)));
   }
 
+  /**
+   * Urutan stasiun tiap lini untuk mencari rute: seperti `sequences`, tetapi stasiun yang hanya dilayani satu arah
+   * (Pasar Senen dan JIS, arah Kampung Bandan) tidak dipakai naik atau turun pada arah sebaliknya (lihat oneWayStops.ts).
+   */
+  async routingSequences(ctx: RequestContext): Promise<LineSequences[]> {
+    return applyOneWayStops(await this.sequences(ctx));
+  }
+
   /** Urutan stasiun tiap lini: data bawaan, diganti pengaturan rute admin bila ada. */
   async sequences(ctx: RequestContext): Promise<LineSequences[]> {
     const [base, patterns, lines] = await Promise.all([this.commute.getLineSequences(ctx), this.patterns ? this.patterns(ctx) : Promise.resolve([]), this.commute.getLines(ctx)]);
@@ -94,9 +103,36 @@ export class RoutePlannerService {
       throw failure;
     }
     const lines = await this.commute.getLines(ctx);
-    const dataset = await this.followPatterns(await this.fixDirections(this.enrich(fare, lines), lines, ctx), ctx);
+    const checked = await this.followOneWayStops(await this.followPatterns(await this.fixDirections(this.enrich(fare, lines), lines, ctx), ctx), ctx);
+    // Rute dataset naik atau turun di stasiun satu arah (Pasar Senen, JIS) pada arah yang tidak dilayani: disusun ulang
+    // dari urutan lini searah. Tanpa topologi (ruas dari rideRoute) rute itu ditolak.
+    if (checked.violated) return opts.topology === false ? null : this.topologyRoute(fromId, toId, ctx, at, opts.needs);
+    const dataset = checked.route;
     if (opts.topology === false) return this.withLinks(dataset, ctx);
     return this.withLinks((await this.adminNetworkRoute(fromId, toId, dataset, ctx, at)) ?? dataset, ctx);
+  }
+
+  /**
+   * Stasiun yang hanya dilayani satu arah (Pasar Senen dan JIS): pemberhentian yang cuma dilewati pada arah yang tidak
+   * dilayani dibuang dari daftar pemberhentian ruas naik; `violated` = ruas naik atau turun di sana pada arah itu.
+   */
+  private async followOneWayStops(route: Route, ctx: RequestContext): Promise<{ route: Route; violated: string | null }> {
+    const rule = new Set(ONE_WAY_STOPS.map((r) => r.stationId));
+    if (!route.legs.some((l) => l.type === "RIDE" && l.stops.some((id) => rule.has(id)))) return { route, violated: null };
+    const sequences = await this.sequences(ctx);
+    let violated: string | null = null;
+    let changed = false;
+    const legs = route.legs.map((leg) => {
+      if (leg.type !== "RIDE" || !leg.stops.some((id) => rule.has(id))) return leg;
+      const lineIds = new Set([leg.lineId, ...(leg.options ?? []).map((o) => o.lineId)].filter((x): x is string => !!x));
+      const seqs = sequences.filter((q) => lineIds.has(q.lineId)).flatMap((q) => q.sequences);
+      const checkedStops = checkRideStops(leg.stops, seqs);
+      violated ??= checkedStops.violated;
+      if (checkedStops.stops.length === leg.stops.length) return leg;
+      changed = true;
+      return { ...leg, stops: checkedStops.stops };
+    });
+    return { route: changed ? { ...route, legs } : route, violated };
   }
 
   /** Ruas pindah antarstasiun yang tertaut (tautan transfer) diberi akses, jarak, dan waktu dari tautan itu. */
@@ -111,7 +147,7 @@ export class RoutePlannerService {
    * ringkas (ukuran biaya yang sama dengan findRides), rute itu yang dipakai. null = tetap rute dataset.
    */
   private async adminNetworkRoute(fromId: string, toId: string, dataset: Route, ctx: RequestContext, at?: string): Promise<Route | null> {
-    const [stations, lines, hubs, sequences] = await Promise.all([this.commute.getStations(ctx), this.commute.getLines(ctx), this.hubs(ctx), this.sequences(ctx)]);
+    const [stations, lines, hubs, sequences] = await Promise.all([this.commute.getStations(ctx), this.commute.getLines(ctx), this.hubs(ctx), this.routingSequences(ctx)]);
     const byId = new Map(stations.map((s) => [s.id, s]));
     const rides = findRides(fromId, toId, sequences, hubs, byId, WALK_WEIGHT.AVERAGE);
     if (!rides || !usesLocalNetwork(rides, hubs, byId)) return null;
@@ -154,7 +190,7 @@ export class RoutePlannerService {
 
   /** Rute di atas urutan stasiun lini (pengaturan rute admin + dataset): ruas naik dari /fares bila ada, selain itu dari urutan. */
   private async topologyRoute(fromId: string, toId: string, ctx: RequestContext, at?: string, needs?: readonly TransferNeed[]): Promise<Route | null> {
-    const [stations, lines, hubs, sequences, links] = await Promise.all([this.commute.getStations(ctx), this.commute.getLines(ctx), this.hubs(ctx), this.sequences(ctx), this.links(ctx)]);
+    const [stations, lines, hubs, sequences, links] = await Promise.all([this.commute.getStations(ctx), this.commute.getLines(ctx), this.hubs(ctx), this.routingSequences(ctx), this.links(ctx)]);
     const byId = new Map(stations.map((s) => [s.id, s]));
     // Tautan yang pasti tidak memenuhi kebutuhan pengguna dilewati; bila tidak ada rute lain, tetap dipakai (diberi peringatan).
     const rides =
@@ -317,7 +353,7 @@ export class RoutePlannerService {
       this.commute.getStations(ctx),
       this.commute.getLines(ctx),
       this.hubs(ctx),
-      this.sequences(ctx),
+      this.routingSequences(ctx),
       this.links(ctx),
     ]);
     const lineById = new Map(lines.map((l) => [l.id, l]));
@@ -339,7 +375,7 @@ export class RoutePlannerService {
    * - jalan kaki antarstasiun dibuat mahal (pengguna yang butuh lift/ramp).
    */
   async routeVariants(fromId: string, toId: string, avoidModes: readonly Mode[], known: Route[], ctx: RequestContext, at?: string, limit = 3, avoidTransfers: string[] = []): Promise<Route[]> {
-    const [stations, lines, hubs, sequences, links] = await Promise.all([this.commute.getStations(ctx), this.commute.getLines(ctx), this.hubs(ctx), this.sequences(ctx), this.links(ctx)]);
+    const [stations, lines, hubs, sequences, links] = await Promise.all([this.commute.getStations(ctx), this.commute.getLines(ctx), this.hubs(ctx), this.routingSequences(ctx), this.links(ctx)]);
     const lineById = new Map(lines.map((l) => [l.id, l]));
     const allowed = sequences.filter((s) => {
       const mode = lineById.get(s.lineId)?.mode;
@@ -409,7 +445,10 @@ export class RoutePlannerService {
       // Dua ruas naik bersambung di stasiun yang sama: pindah lini di dalam stasiun.
       if (prev?.type === "RIDE" && next?.type === "RIDE") {
         const stop = prev.stops[prev.stops.length - 1];
-        legs.push({ type: "TRANSFER", stops: [stop, stop], distanceM: 0, minutes: null, fare: 0 });
+        // Lini yang sama di kedua ruas = pindah ke kereta arah sebaliknya (mis. di Kemayoran setelah naik dari Pasar Senen).
+        const reverse = prev.lineId !== undefined && prev.lineId === next.lineId;
+        const name = byId.get(stop)?.name ?? stop;
+        legs.push({ type: "TRANSFER", stops: [stop, stop], distanceM: 0, minutes: null, fare: 0, ...(reverse ? { turnaround: true, notes: `Turun di ${name}, lalu naik kereta arah sebaliknya.` } : {}) });
       }
       legs.push(...part.legs);
       stopNames = { ...stopNames, ...part.stopNames };
@@ -513,7 +552,7 @@ export class RoutePlannerService {
     const walking = route.legs.some((l) => l.type === "TRANSFER" && l.stops[0] !== l.stops[l.stops.length - 1]);
     const [lines, sequences, hubs] = await Promise.all([
       this.commute.getLines(ctx),
-      needsParallel ? this.sequences(ctx) : Promise.resolve([]),
+      needsParallel ? this.routingSequences(ctx) : Promise.resolve([]),
       walking ? this.hubs(ctx).catch(() => [] as Hub[]) : Promise.resolve([] as Hub[]),
     ]);
     const lineById = new Map(lines.map((l) => [l.id, l]));
@@ -1053,6 +1092,16 @@ export function servesRide(route: Route, lineId: string): boolean {
   return rides.every((l) => l.lineId === lineId || !!l.options?.some((o) => o.lineId === lineId));
 }
 
+/** Dua kunci layanan (lini + arah) = satu kereta bila liniya sama dan arahnya sama atau salah satunya tidak membedakan arah. */
+function sameService(a: string, b: string): boolean {
+  const [la, da = ""] = a.split(SVC_SEP);
+  const [lb, db = ""] = b.split(SVC_SEP);
+  return la === lb && (!da || !db || da === db);
+}
+
+/** Pemisah lini dan arah pada kunci layanan findRides. */
+const SVC_SEP = "\u0001";
+
 /**
  * Dijkstra di atas (stasiun, lini): naik ke stasiun berikut pada ruas lini berbiaya jaraknya, pindah lini di
  * stasiun yang sama atau berjalan ke stasiun lain di hub berbiaya TRANSFER_COST_KM. Hasilnya dipecah menjadi
@@ -1071,19 +1120,21 @@ export function findRides(
   const noTransfer = opts.noTransferAt ?? new Set<string>();
   const hop = (a: string, b: string) => hopKm(stations, a, b);
   // Tetangga per stasiun pada tiap lini.
-  const rideNext = new Map<string, { lineId: string; to: string; cost: number }[]>();
+  const rideNext = new Map<string, { lineId: string; dir: string; svc: string; to: string; cost: number }[]>();
   const linesAt = new Map<string, Set<string>>();
-  const addRide = (a: string, b: string, lineId: string) => {
+  // `svc` = layanan yang dinaiki: lini beserta arahnya bila arah dibedakan (lini dengan stasiun satu arah). Ganti arah
+  // di tengah jalan (maju lalu mundur) butuh pindah kereta, seperti pindah lini.
+  const addRide = (a: string, b: string, lineId: string, dir = "") => {
     if (a === b) return;
     if (!rideNext.has(a)) rideNext.set(a, []);
-    rideNext.get(a)!.push({ lineId, to: b, cost: hop(a, b) });
+    rideNext.get(a)!.push({ lineId, dir, svc: dir ? `${lineId}${SVC_SEP}${dir}` : lineId, to: b, cost: hop(a, b) });
     if (!linesAt.has(a)) linesAt.set(a, new Set());
     linesAt.get(a)!.add(lineId);
   };
   for (const l of sequences)
-    for (const seq of l.sequences)
+    for (const [n, seq] of l.sequences.entries())
       for (let i = 1; i < seq.length; i++) {
-        addRide(seq[i - 1], seq[i], l.lineId);
+        addRide(seq[i - 1], seq[i], l.lineId, l.dirs?.[n] || "");
         // Urutan searah (pengaturan rute dua arah dari admin) tidak bisa dinaiki ke arah sebaliknya.
         if (!l.directed) addRide(seq[i], seq[i - 1], l.lineId);
       }
@@ -1130,10 +1181,12 @@ export function findRides(
     // Stasiun yang tidak boleh menjadi titik pindah (pilihan rute lain): tetap boleh dilewati di lini yang sama.
     const blocked = noTransfer.has(st) && st !== fromId;
     for (const e of rideNext.get(st) ?? []) {
-      const change = !!line && line !== e.lineId;
+      // Layanan yang sama = lini sama dan arah sama (atau salah satunya tidak membedakan arah).
+      const [curLine, curDir = ""] = line.split(SVC_SEP);
+      const change = !!line && !(curLine === e.lineId && (!curDir || !e.dir || curDir === e.dir));
       if (change && blocked) continue;
       if (!line && blocked) continue;
-      relax(e.to, e.lineId, e.cost + (change ? transferCost : 0));
+      relax(e.to, e.svc, e.cost + (change ? transferCost : 0));
     }
     // Jalan kaki antarstasiun hub: setelah naik, atau di awal perjalanan (asal di anggota hub yang tidak
     // dilayani moda yang diizinkan, mis. halte TJ di sebelah stasiun kereta). Dua jalan kaki berturut tidak diizinkan.
@@ -1146,13 +1199,16 @@ export function findRides(
     path.unshift([st, line]);
   }
   const rides: Ride[] = [];
+  let lastSvc = "";
   for (let i = 1; i < path.length; i++) {
-    const [st, line] = path[i];
+    const [st, svc] = path[i];
+    const line = svc.split(SVC_SEP)[0];
     const last = rides[rides.length - 1];
     const before = path[i - 1][0];
     if (!line) rides.push({ lineId: "", stops: [before, st] });
-    else if (last?.lineId === line && last.stops[last.stops.length - 1] === before) last.stops.push(st);
+    else if (last?.lineId === line && sameService(lastSvc, svc) && last.stops[last.stops.length - 1] === before) last.stops.push(st);
     else rides.push({ lineId: line, stops: [before, st] });
+    lastSvc = svc;
   }
   return rides.some((r) => r.lineId) ? rides : null;
 }
