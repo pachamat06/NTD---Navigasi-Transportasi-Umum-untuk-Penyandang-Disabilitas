@@ -1,7 +1,7 @@
 // Pindah antarstasiun hub lewat gate/pintu yang hanya bertangga (mis. hub Manggarai: Gerbang Timur KRL -> JPO LRT Jakarta):
 // lift di dalam stasiun tidak boleh membuat pindahnya dianggap ramah kursi roda.
 
-import { accessWarnings, stairOnlyTransferWarnings, summarize, withTransferAccess } from "../src/ai/NavigationAgent";
+import { accessWarnings, pickOptions, stairOnlyTransferWarnings, summarize, withTransferAccess } from "../src/ai/NavigationAgent";
 import type { HubGate, Route, Station, StationDetail } from "../src/domain/models";
 import { gateMeans, gateNeedStatus, gateStairOnly } from "../src/domain/stationLinks";
 
@@ -68,5 +68,34 @@ describe("gate hub bertangga pada pindah antarstasiun", () => {
     // Dengan kebutuhan lift: kegagalannya sudah dihitung sebagai fasilitas tidak ada (12 per gate), bukan kendala jalur lagi.
     const withNeed = summarize(withTransferAccess(stairs, ["lift"], details), [], []);
     expect(flat.rankScore - withNeed.rankScore).toBe(24);
+  });
+
+  it("stasiun KRL dan LRT sama-sama bernama Manggarai: operator ditambahkan di teks peringatan", () => {
+    const same = new Map<string, Station>([
+      ["krl", { id: "krl", name: "Manggarai", operator: "Commuter Line" } as Station],
+      ["lrt", { id: "lrt", name: "Manggarai", operator: "LRT Jakarta" } as Station],
+    ]);
+    const warn = stairOnlyTransferWarnings(stairs, same)[0];
+    expect(warn).toContain("Pindah dari Manggarai (Commuter Line) ke Manggarai (LRT Jakarta)");
+    expect(warn).toContain("JPO Terminal (Manggarai (LRT Jakarta))");
+    const acc = accessWarnings(withTransferAccess(stairs, ["lift"], details), same);
+    expect(acc.some((w) => w.startsWith("Gerbang Timur di Manggarai (Commuter Line) hanya dapat dilalui lewat tangga"))).toBe(true);
+  });
+
+  it("label 'aksesibel' tidak diberikan bila rute terbaik pun pasti tidak memenuhi kebutuhan, tetapi tetap di urutan pertama", () => {
+    const mk = (r: Route, needs: Parameters<typeof withTransferAccess>[1]) => {
+      const x = withTransferAccess(r, needs, details);
+      return { route: x, summary: summarize(x, [], []) };
+    };
+    const bad = mk(stairs, ["lift"]);
+    const worse = mk(route(gate("Gerbang Timur", "krl", ["tangga"]), gate("JPO Terminal", "lrt", ["tangga"])), ["lift", "eskalator"]);
+    const picked = pickOptions([bad, worse]);
+    expect(picked[0].e).toBe(bad);
+    expect(picked.flatMap((p) => p.kinds)).not.toContain("aksesibel");
+    expect(picked.flatMap((p) => p.kinds)).toContain("tercepat");
+    // Ada rute yang memenuhi kebutuhan: label tetap diberikan padanya.
+    const good = mk(route(gate("Pintu Lift", "krl", ["lift"]), gate("Pintu Datar", "lrt", [], true)), ["lift"]);
+    const picked2 = pickOptions([bad, good]);
+    expect(picked2.find((p) => p.e === good)?.kinds).toContain("aksesibel");
   });
 });

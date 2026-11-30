@@ -682,6 +682,19 @@ export function crossingWarnings(assessments: StationAssessment[], byId: Map<str
   return out;
 }
 
+/**
+ * Nama stasiun untuk teks peringatan pada rute: bila stasiun lain di rute bernama sama (mis. KRL dan LRT sama-sama
+ * "Manggarai"), operatornya ditambahkan agar tidak membingungkan.
+ */
+export function stationLabelIn(route: Route, byId: Map<string, Station>): (id: string) => string {
+  const nm = (id: string) => byId.get(id)?.name ?? route.stopNames?.[id] ?? id;
+  const ids = [...new Set(route.legs.flatMap((l) => l.stops))];
+  return (id) => {
+    const op = byId.get(id)?.operator;
+    return op && ids.some((o) => o !== id && nm(o) === nm(id)) ? `${nm(id)} (${op})` : nm(id);
+  };
+}
+
 /** Ruas pindah antarstasiun hub yang melewati gate/pintu yang pasti hanya bertangga (tanpa lift, ramp, atau jalan datar). */
 export function stairOnlyGates(leg: RouteLeg): HubGate[] {
   if (leg.type !== "TRANSFER" || leg.link || leg.stops[0] === leg.stops[leg.stops.length - 1]) return [];
@@ -697,7 +710,7 @@ export function stairOnlyTransferWarnings(route: Route, byId: Map<string, Statio
   for (const leg of route.legs) {
     const gates = stairOnlyGates(leg);
     if (!gates.length) continue;
-    const nameOf = (id: string) => byId.get(id)?.name ?? route.stopNames?.[id] ?? id;
+    const nameOf = stationLabelIn(route, byId);
     out.push(
       `Pindah dari ${nameOf(leg.stops[0])} ke ${nameOf(leg.stops[leg.stops.length - 1])} melewati ${gates.map((g) => `${g.name} (${nameOf(g.stationId)})`).join(" dan ")} yang hanya berupa tangga, tanpa lift atau ramp. Pengguna kursi roda atau yang sulit naik tangga sebaiknya minta bantuan petugas atau pilih rute lain.`,
     );
@@ -822,11 +835,16 @@ export function pickOptions<T extends { route: Route; summary: RouteOptionSummar
     ["moderat", moderate],
     ["tercepat", fastest],
   ];
+  // Rute yang paling baik pun pasti tidak memenuhi kebutuhan pengguna (mis. pindah hanya tangga padahal butuh lift) tidak diberi
+  // label "aksesibel"; tetap tampil paling atas (paling baik yang ada) dengan peringatan dan jumlah kebutuhan yang belum terpenuhi.
+  const noneAccessible = certain(accessible) > 0;
   const out: { e: T; kinds: RouteOptionKind[] }[] = [];
   for (const [kind, i] of chosen) {
     const hit = out.find((o) => o.e === list[i]);
-    if (hit) hit.kinds.push(kind);
-    else out.push({ e: list[i], kinds: [kind] });
+    const unlabeled = kind === "aksesibel" && noneAccessible;
+    if (hit) {
+      if (!unlabeled) hit.kinds.push(kind);
+    } else out.push({ e: list[i], kinds: unlabeled ? [] : [kind] });
   }
   for (const o of out) o.kinds.sort((a, b) => KIND_ORDER.indexOf(a) - KIND_ORDER.indexOf(b));
   // Rute lain yang tidak terpilih tetap ditampilkan sebagai pilihan tambahan (tanpa jenis), paling aksesibel dulu.
@@ -851,6 +869,7 @@ export function gapWarnings(route: Route, byId: Map<string, Station>): string[] 
 /** Peringatan untuk fasilitas yang dibutuhkan tetapi tidak tercatat, rusak, atau belum ada datanya. */
 export function accessWarnings(route: Route, byId: Map<string, Station>): string[] {
   const out = new Set<string>();
+  const stLabel = stationLabelIn(route, byId);
   for (const leg of route.legs)
     for (const a of leg.access ?? []) {
       const st = byId.get(a.stationId)?.name ?? route.stopNames?.[a.stationId] ?? a.stationId;
@@ -865,7 +884,7 @@ export function accessWarnings(route: Route, byId: Map<string, Station>): string
       }
       if (a.gate) {
         // Gate/pintu hub yang dilewati saat pindah antarstasiun hanya bertangga.
-        if (a.status === "absent") out.add(`${a.gate.name} di ${st} hanya dapat dilalui lewat ${accessText(a.gate.means)}; ${label.toLowerCase()} tidak tercatat di jalur pindah itu, padahal Anda membutuhkannya. Pertimbangkan alternatif atau minta bantuan petugas.`);
+        if (a.status === "absent") out.add(`${a.gate.name} di ${stLabel(a.stationId)} hanya dapat dilalui lewat ${accessText(a.gate.means)}; ${label.toLowerCase()} tidak tercatat di jalur pindah itu, padahal Anda membutuhkannya. Pertimbangkan alternatif atau minta bantuan petugas.`);
         continue;
       }
       // Tidak dibutuhkan: peron dicapai tanpa anak tangga; penyeberangannya sudah dijelaskan crossingWarnings.
